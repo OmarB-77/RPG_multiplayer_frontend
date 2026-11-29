@@ -30,7 +30,25 @@
         <div id="modelli" class="muted" style="overflow-wrap:anywhere;margin-top:8px"></div>
       </details>
     </section>
+
+    <section class="card">
+      <h2>Prova di narrazione</h2>
+      <p class="muted">Invia la stessa scena a tutti i modelli della catena del narratore (e a qualche altro) e confronta stile, italiano e tempi. Il testo della scena viene inviato ai servizi esterni: usa una scena inventata, non la tua storia personale.</p>
+      <label for="scena">Scena</label>
+      <textarea id="scena" rows="5" maxlength="2000">Scena: la festa di mezza estate in un villaggio tra alberi giganti. Il personaggio, un druido solitario e diffidente, osserva la festa dal margine della piazza. Una straniera con un mantello color tempesta gli si avvicina portando una lanterna.</textarea>
+      <p>Ultimo confronto: <strong id="cmp-quando">mai</strong></p>
+      <button id="cmp" type="button">Confronta i modelli</button>
+      <div id="cmp-risultati" style="margin-top:12px"></div>
+    </section>
   </main>
+  <style>
+    textarea{width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;resize:vertical}
+    .out{border:1px solid var(--border);border-radius:8px;padding:12px;margin-bottom:10px}
+    .out .head{font-weight:600;overflow-wrap:anywhere}
+    .out .meta{font-size:.85rem;color:var(--muted);margin-bottom:6px}
+    .out .txt{white-space:pre-wrap;overflow-wrap:anywhere}
+    .out.bad .txt{color:var(--danger)}
+  </style>
   <script type="module">
     import { supabase } from "./js/config.js";
     import { requireAuth, showMsg } from "./js/auth.js";
@@ -40,11 +58,22 @@
 
     const msg = document.getElementById("msg");
     const go = document.getElementById("go");
+    const cmp = document.getElementById("cmp");
     const NOMI = { narratore: "Narratore", cronista: "Cronista" };
 
     function fmt(ts) {
       const d = new Date(ts);
       return isNaN(d.getTime()) ? "-" : d.toLocaleString("it-IT", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+    }
+
+    async function call(action, payload) {
+      const { data, error } = await supabase.functions.invoke("engine", { body: { action, ...payload } });
+      if (error) {
+        let text = "Errore di comunicazione con il motore.";
+        try { const j = await error.context.json(); if (j && j.error) text = j.error; } catch (_) {}
+        throw new Error(text);
+      }
+      return data;
     }
 
     function render(r) {
@@ -92,25 +121,68 @@
       }
     }
 
+    function renderCmp(r) {
+      if (!r || !r.results) return;
+      document.getElementById("cmp-quando").textContent = fmt(r.at);
+      if (r.scene) document.getElementById("scena").value = r.scene;
+      const box = document.getElementById("cmp-risultati");
+      box.replaceChildren();
+      for (const x of r.results) {
+        const o = document.createElement("div");
+        o.className = "out" + (x.ok ? "" : " bad");
+        const h = document.createElement("div");
+        h.className = "head";
+        h.textContent = x.provider + " · " + (x.model || x.wanted || "-");
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        const parole = x.text ? x.text.trim().split(/\s+/).length : 0;
+        meta.textContent = x.ok ? ((x.latency_ms || 0) + " ms · " + parole + " parole") : "non disponibile";
+        const t = document.createElement("div");
+        t.className = "txt";
+        t.textContent = x.ok ? x.text : (x.error || "Errore");
+        o.append(h, meta, t);
+        box.append(o);
+      }
+    }
+
     const { data: last } = await supabase.from("engine_diagnostics").select("result").eq("id", 1).maybeSingle();
     if (last && last.result) render(last.result);
+    const { data: lastCmp } = await supabase.from("engine_settings").select("value").eq("key", "last_compare").maybeSingle();
+    if (lastCmp && lastCmp.value) renderCmp(lastCmp.value);
 
     go.addEventListener("click", async () => {
       msg.hidden = true;
       go.disabled = true;
       const label = go.textContent;
       go.textContent = "Test in corso...";
-      const { data, error } = await supabase.functions.invoke("engine", { body: { action: "diagnose" } });
+      try {
+        const data = await call("diagnose", {});
+        render(data);
+        const tutti = data.roles.every((x) => x.ok);
+        showMsg(msg, tutti ? "Tutti i collegamenti funzionano" : "Alcuni collegamenti hanno dato errore: vedi i dettagli", tutti ? "ok" : "err");
+      } catch (e) {
+        showMsg(msg, e.message);
+      }
       go.disabled = false;
       go.textContent = label;
-      if (error) {
-        let text = "Errore di comunicazione con il motore.";
-        try { const j = await error.context.json(); if (j && j.error) text = j.error; } catch (_) {}
-        return showMsg(msg, text);
+    });
+
+    cmp.addEventListener("click", async () => {
+      msg.hidden = true;
+      const scene = document.getElementById("scena").value.trim();
+      if (scene.length < 20) return showMsg(msg, "Scrivi una scena di almeno qualche riga");
+      cmp.disabled = true;
+      const label = cmp.textContent;
+      cmp.textContent = "Confronto in corso (fino a 40 secondi)...";
+      try {
+        const data = await call("compare", { scene });
+        renderCmp(data);
+        showMsg(msg, "Confronto completato", "ok");
+      } catch (e) {
+        showMsg(msg, e.message + " Se il confronto e' stato eseguito, ricarica la pagina per vederlo.");
       }
-      render(data);
-      const tutti = data.roles.every((x) => x.ok);
-      showMsg(msg, tutti ? "Tutti i collegamenti funzionano" : "Alcuni collegamenti hanno dato errore: vedi i dettagli", tutti ? "ok" : "err");
+      cmp.disabled = false;
+      cmp.textContent = label;
     });
   </script>
 </body>
