@@ -11,6 +11,7 @@
     <h1 id="saluto">Cronache del Master</h1>
     <nav>
       <a id="link-admin" class="btn secondary" href="admin-utenti.html" hidden>Gestione utenti</a>
+      <a id="link-motore" class="btn secondary" href="admin-motore.html" hidden>Motore</a>
       <a class="btn secondary" href="cambia-password.html">Cambia password</a>
       <button id="logout" class="secondary" type="button">Esci</button>
     </nav>
@@ -58,7 +59,10 @@
     const STATI = { setup: "In preparazione", characters: "Creazione personaggi", playing: "In corso", archived: "Archiviata" };
 
     document.getElementById("saluto").textContent = "Ciao, " + profile.display_name;
-    if (profile.role === "admin") document.getElementById("link-admin").hidden = false;
+    if (profile.role === "admin") {
+      document.getElementById("link-admin").hidden = false;
+      document.getElementById("link-motore").hidden = false;
+    }
     document.getElementById("logout").addEventListener("click", logout);
 
     async function loadCampaigns() {
