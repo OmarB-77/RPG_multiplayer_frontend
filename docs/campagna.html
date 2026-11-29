@@ -5,6 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Campagna - Cronache del Master</title>
   <link rel="stylesheet" href="css/style.css">
+  <style>
+    textarea{width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font:inherit;resize:vertical}
+    #chat-box{max-height:55vh;overflow-y:auto;padding:4px 2px;margin-bottom:10px}
+    .bolla{max-width:92%;padding:10px 12px;border-radius:12px;margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+    .bolla.dm{background:var(--bg);border:1px solid var(--border)}
+    .bolla.pl{background:color-mix(in srgb,var(--accent) 18%,transparent);margin-left:auto}
+    .bolla .chi{font-size:.75rem;color:var(--muted);margin-bottom:2px}
+  </style>
 </head>
 <body>
   <header class="app">
@@ -17,7 +25,40 @@
     <section class="card" id="card-info" hidden>
       <h2>Stato</h2>
       <p id="stato"></p>
-      <p class="muted">La preparazione (sistema di gioco, tono, personaggi) e la partita con il Master arrivano nelle prossime fasi.</p>
+      <p class="muted">Dopo la creazione dei personaggi, il Master prepara l'avventura e la partita inizia: queste fasi arrivano nei prossimi aggiornamenti.</p>
+    </section>
+
+    <section class="card" id="card-pg" hidden>
+      <h2>Il tuo personaggio <span id="pg-badge" class="badge" hidden></span></h2>
+      <form id="form-pg" novalidate>
+        <label for="pg-nome">Nome</label>
+        <input id="pg-nome" type="text" maxlength="80" autocomplete="off">
+        <label for="pg-sistema">Sistema di gioco</label>
+        <input id="pg-sistema" type="text" maxlength="40" autocomplete="off" value="D&D 5e">
+        <label for="pg-bg">Background (storia, carattere, obiettivi, legami, segreti)</label>
+        <textarea id="pg-bg" rows="6" maxlength="20000"></textarea>
+        <label for="pg-scheda">Scheda (caratteristiche, abilita', equipaggiamento: testo libero)</label>
+        <textarea id="pg-scheda" rows="6" maxlength="20000"></textarea>
+        <p class="muted" id="pg-nota">Puoi scriverla tu o farti aiutare dal Master nella chat qui sotto. Quando e' completa, segnala che e' pronta.</p>
+        <div class="row" style="align-items:center">
+          <button id="pg-salva" type="submit">Salva</button>
+          <button id="pg-pronto" type="button" class="secondary">Segna come pronto</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" id="card-chat" hidden>
+      <h2>Chat privata con il Master</h2>
+      <p class="muted">Solo tu e il Master leggete questa conversazione.</p>
+      <div id="chat-box"></div>
+      <p id="chat-scrive" class="muted" hidden>Il Master sta scrivendo...</p>
+      <form id="form-chat" novalidate>
+        <textarea id="chat-in" rows="3" maxlength="4000" placeholder="Scrivi al Master: ad esempio che personaggio vuoi interpretare"></textarea>
+        <div class="row" style="margin-top:8px;align-items:center">
+          <button id="chat-invia" type="submit">Invia</button>
+          <button id="chat-retry" type="button" class="secondary" hidden>Chiedi la risposta al Master</button>
+        </div>
+      </form>
     </section>
 
     <section class="card" id="card-invito" hidden>
@@ -41,68 +82,197 @@
     const profile = await requireAuth();
     if (!profile) throw new Error("Accesso negato");
 
-    const msg = document.getElementById("msg");
+    const $ = (x) => document.getElementById(x);
+    const msg = $("msg");
     const STATI = { setup: "In preparazione", characters: "Creazione personaggi", playing: "In corso", archived: "Archiviata" };
     const id = new URLSearchParams(location.search).get("id");
 
     if (!id) {
       showMsg(msg, "Campagna non specificata");
-    } else {
-      // Le regole RLS restituiscono la campagna solo ai suoi membri.
-      const { data: c, error } = await supabase
-        .from("campaigns")
-        .select("id, name, status, invite_code, owner_id")
-        .eq("id", id)
-        .maybeSingle();
-
-      if (error || !c) {
-        showMsg(msg, "Campagna non trovata o non accessibile");
-      } else {
-        document.getElementById("titolo").textContent = c.name;
-        document.title = c.name + " - Cronache del Master";
-        document.getElementById("stato").textContent = STATI[c.status] || c.status;
-        document.getElementById("card-info").hidden = false;
-
-        document.getElementById("codice").textContent = c.invite_code;
-        document.getElementById("card-invito").hidden = false;
-        document.getElementById("copia").addEventListener("click", async () => {
-          try {
-            await navigator.clipboard.writeText(c.invite_code);
-            showMsg(msg, "Codice copiato", "ok");
-          } catch (_) {
-            showMsg(msg, "Copia non riuscita: seleziona il codice a mano");
-          }
-        });
-
-        const { data: members } = await supabase
-          .from("campaign_members")
-          .select("user_id, role")
-          .eq("campaign_id", c.id);
-        const ids = (members || []).map((m) => m.user_id);
-        const { data: profs } = ids.length
-          ? await supabase.from("profiles").select("id, display_name").in("id", ids)
-          : { data: [] };
-        const names = Object.fromEntries((profs || []).map((p) => [p.id, p.display_name]));
-
-        const box = document.getElementById("membri");
-        for (const m of members || []) {
-          const row = document.createElement("div");
-          row.className = "user";
-          const info = document.createElement("div");
-          info.className = "info";
-          info.textContent = names[m.user_id] || "Giocatore";
-          if (m.role === "owner") {
-            const b = document.createElement("span");
-            b.className = "badge";
-            b.textContent = "creatore";
-            info.append(b);
-          }
-          row.append(info);
-          box.append(row);
-        }
-        document.getElementById("card-membri").hidden = false;
-      }
+      throw new Error("id mancante");
     }
+
+    // Le regole RLS restituiscono la campagna solo ai suoi membri.
+    const { data: c, error } = await supabase
+      .from("campaigns")
+      .select("id, name, status, invite_code, owner_id")
+      .eq("id", id)
+      .maybeSingle();
+    if (error || !c) {
+      showMsg(msg, "Campagna non trovata o non accessibile");
+      throw new Error("campagna non accessibile");
+    }
+
+    $("titolo").textContent = c.name;
+    document.title = c.name + " - Cronache del Master";
+    $("stato").textContent = STATI[c.status] || c.status;
+    $("card-info").hidden = false;
+    const editabile = c.status === "setup" || c.status === "characters";
+
+    // ---------- Personaggio ----------
+    let pg = null;
+    const badge = $("pg-badge");
+    function paintPg() {
+      $("pg-nome").value = pg ? pg.name : "";
+      $("pg-sistema").value = pg ? pg.system : "D&D 5e";
+      $("pg-bg").value = pg ? (pg.background_md || "") : "";
+      $("pg-scheda").value = pg && pg.sheet ? (pg.sheet.testo || "") : "";
+      badge.hidden = !pg;
+      if (pg) badge.textContent = pg.status === "ready" ? "pronto" : "bozza";
+      $("pg-pronto").hidden = !pg;
+      $("pg-pronto").textContent = pg && pg.status === "ready" ? "Torna in bozza" : "Segna come pronto";
+    }
+    async function loadPg() {
+      const { data } = await supabase
+        .from("characters")
+        .select("id, name, system, status, background_md, sheet")
+        .eq("campaign_id", c.id)
+        .neq("status", "retired")
+        .maybeSingle();
+      pg = data || null;
+      paintPg();
+    }
+    $("card-pg").hidden = false;
+    await loadPg();
+    if (!editabile) {
+      for (const el of ["pg-nome", "pg-sistema", "pg-bg", "pg-scheda", "pg-salva", "pg-pronto"]) $(el).disabled = true;
+      $("pg-nota").textContent = "La creazione dei personaggi e' chiusa per questa campagna.";
+    }
+
+    $("form-pg").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      msg.hidden = true;
+      const nome = $("pg-nome").value.trim();
+      if (!nome) return showMsg(msg, "Scrivi almeno il nome del personaggio");
+      $("pg-salva").disabled = true;
+      const { error: er } = await supabase.rpc("save_character", {
+        p_campaign_id: c.id, p_name: nome, p_system: $("pg-sistema").value.trim(),
+        p_sheet_text: $("pg-scheda").value, p_background: $("pg-bg").value,
+      });
+      $("pg-salva").disabled = false;
+      if (er) return showMsg(msg, er.message);
+      await loadPg();
+      showMsg(msg, "Personaggio salvato", "ok");
+    });
+
+    $("pg-pronto").addEventListener("click", async () => {
+      msg.hidden = true;
+      const { error: er } = await supabase.rpc("set_character_ready", { p_campaign_id: c.id, p_ready: !(pg && pg.status === "ready") });
+      if (er) return showMsg(msg, er.message);
+      await loadPg();
+      showMsg(msg, pg.status === "ready" ? "Personaggio segnato come pronto" : "Personaggio tornato in bozza", "ok");
+    });
+
+    // ---------- Chat privata ----------
+    const box = $("chat-box");
+    const retry = $("chat-retry");
+    let ultimoAutore = null;
+    let occupato = false;
+
+    async function loadChat() {
+      const { data } = await supabase
+        .from("messages")
+        .select("id, author_type, content")
+        .eq("campaign_id", c.id)
+        .eq("channel", "private")
+        .order("created_at", { ascending: true })
+        .limit(300);
+      box.replaceChildren();
+      if (!data || !data.length) {
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "Nessun messaggio. Scrivi al Master per iniziare.";
+        box.append(p);
+      }
+      for (const m of data || []) {
+        const b = document.createElement("div");
+        b.className = "bolla " + (m.author_type === "dm" ? "dm" : "pl");
+        const chi = document.createElement("div");
+        chi.className = "chi";
+        chi.textContent = m.author_type === "dm" ? "Master" : "Tu";
+        const t = document.createElement("div");
+        t.textContent = m.content;
+        b.append(chi, t);
+        box.append(b);
+      }
+      ultimoAutore = data && data.length ? data[data.length - 1].author_type : null;
+      retry.hidden = ultimoAutore !== "player" || occupato;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function chiediMaster() {
+      if (occupato) return;
+      occupato = true;
+      retry.hidden = true;
+      $("chat-invia").disabled = true;
+      $("chat-scrive").hidden = false;
+      const { error: er } = await supabase.functions.invoke("engine", { body: { action: "private_chat", campaign_id: c.id } });
+      if (er) {
+        let t = "Il Master non risponde in questo momento. Riprova tra poco.";
+        try { const j = await er.context.json(); if (j && j.error) t = j.error; } catch (_) {}
+        showMsg(msg, t);
+      }
+      occupato = false;
+      $("chat-scrive").hidden = true;
+      $("chat-invia").disabled = false;
+      await loadChat();
+    }
+
+    $("card-chat").hidden = false;
+    await loadChat();
+
+    $("form-chat").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      msg.hidden = true;
+      const testo = $("chat-in").value.trim();
+      if (!testo || occupato) return;
+      $("chat-invia").disabled = true;
+      const { error: er } = await supabase.rpc("send_private_message", { p_campaign_id: c.id, p_content: testo });
+      if (er) {
+        $("chat-invia").disabled = false;
+        return showMsg(msg, er.message);
+      }
+      $("chat-in").value = "";
+      await loadChat();
+      await chiediMaster();
+    });
+    retry.addEventListener("click", chiediMaster);
+
+    // ---------- Invito e giocatori ----------
+    $("codice").textContent = c.invite_code;
+    $("card-invito").hidden = false;
+    $("copia").addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(c.invite_code);
+        showMsg(msg, "Codice copiato", "ok");
+      } catch (_) {
+        showMsg(msg, "Copia non riuscita: seleziona il codice a mano");
+      }
+    });
+
+    const { data: members } = await supabase.from("campaign_members").select("user_id, role").eq("campaign_id", c.id);
+    const ids = (members || []).map((m) => m.user_id);
+    const { data: profs } = ids.length
+      ? await supabase.from("profiles").select("id, display_name").in("id", ids)
+      : { data: [] };
+    const names = Object.fromEntries((profs || []).map((p) => [p.id, p.display_name]));
+    const mb = $("membri");
+    for (const m of members || []) {
+      const row = document.createElement("div");
+      row.className = "user";
+      const info = document.createElement("div");
+      info.className = "info";
+      info.textContent = names[m.user_id] || "Giocatore";
+      if (m.role === "owner") {
+        const b = document.createElement("span");
+        b.className = "badge";
+        b.textContent = "creatore";
+        info.append(b);
+      }
+      row.append(info);
+      mb.append(row);
+    }
+    $("card-membri").hidden = false;
   </script>
 </body>
 </html>
