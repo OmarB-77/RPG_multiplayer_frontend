@@ -40,14 +40,18 @@
         <textarea id="pg-bg" rows="8" maxlength="20000"></textarea>
         <label for="pg-scheda">Scheda (caratteristiche, abilita', equipaggiamento: testo libero)</label>
         <textarea id="pg-scheda" rows="8" maxlength="20000"></textarea>
-        <p class="muted" id="pg-nota">Puoi scriverla tu, oppure parlarne col Master nella chat qui sotto e premere «Compila dalla chat»: i campi vengono riempiti in ordine e li controlli prima di salvare.</p>
+        <p class="muted" id="pg-nota">Puoi scriverla tu, caricare una scheda gia' compilata (PDF o immagine), oppure parlarne col Master nella chat e premere «Compila dalla chat». I campi vengono riempiti in ordine e li controlli prima di salvare.</p>
         <div class="acts-pg">
+          <button id="pg-carica" type="button" class="secondary">Carica una scheda (PDF o immagine)</button>
           <button id="pg-compila" type="button" class="secondary">Compila dalla chat</button>
           <button id="pg-annulla" type="button" class="secondary" hidden>Ripristina il testo precedente</button>
+          <input id="pg-file" type="file" accept="application/pdf,image/jpeg,image/png,image/webp" hidden>
         </div>
+        <p class="muted" style="margin-top:6px">Il file viene inviato a Gemini per essere letto e non viene conservato. Il piano gratuito di Google puo' usare i contenuti per migliorare i suoi prodotti: evita file con dati personali reali.</p>
         <div class="acts-pg" style="margin-top:12px">
           <button id="pg-salva" type="submit">Salva</button>
           <button id="pg-pronto" type="button" class="secondary">Segna come pronto</button>
+          <button id="pg-completa" type="button" class="secondary" hidden>Salva e completa con il Master</button>
         </div>
       </form>
     </section>
@@ -123,6 +127,7 @@
     // ---------- Personaggio ----------
     let pg = null;
     let precedente = null;
+    let mancanti = [];
     const badge = $("pg-badge");
     function paintPg() {
       $("pg-nome").value = pg ? pg.name : "";
@@ -134,6 +139,7 @@
       $("pg-pronto").hidden = !pg;
       $("pg-pronto").textContent = pg && pg.status === "ready" ? "Torna in bozza" : "Segna come pronto";
       $("pg-annulla").hidden = true;
+      $("pg-completa").hidden = true;
       precedente = null;
     }
     async function loadPg() {
@@ -149,24 +155,35 @@
     $("card-pg").hidden = false;
     await loadPg();
     if (!editabile) {
-      for (const el of ["pg-nome", "pg-sistema", "pg-bg", "pg-scheda", "pg-salva", "pg-pronto", "pg-compila"]) $(el).disabled = true;
+      for (const el of ["pg-nome", "pg-sistema", "pg-bg", "pg-scheda", "pg-salva", "pg-pronto", "pg-compila", "pg-carica", "pg-completa"]) $(el).disabled = true;
       $("pg-nota").textContent = "La creazione dei personaggi e' chiusa per questa campagna.";
+    }
+
+    function campi() {
+      return { nome: $("pg-nome").value, sistema: $("pg-sistema").value, background: $("pg-bg").value, scheda: $("pg-scheda").value };
+    }
+    async function salvaPg() {
+      const f = campi();
+      if (!f.nome.trim()) throw new Error("Scrivi almeno il nome del personaggio");
+      const { error: er } = await supabase.rpc("save_character", {
+        p_campaign_id: c.id, p_name: f.nome.trim(), p_system: f.sistema.trim(),
+        p_sheet_text: f.scheda, p_background: f.bg ?? f.background,
+      });
+      if (er) throw new Error(er.message);
+      await loadPg();
     }
 
     $("form-pg").addEventListener("submit", async (e) => {
       e.preventDefault();
       msg.hidden = true;
-      const nome = $("pg-nome").value.trim();
-      if (!nome) return showMsg(msg, "Scrivi almeno il nome del personaggio");
       $("pg-salva").disabled = true;
-      const { error: er } = await supabase.rpc("save_character", {
-        p_campaign_id: c.id, p_name: nome, p_system: $("pg-sistema").value.trim(),
-        p_sheet_text: $("pg-scheda").value, p_background: $("pg-bg").value,
-      });
+      try {
+        await salvaPg();
+        showMsg(msg, "Personaggio salvato", "ok");
+      } catch (er) {
+        showMsg(msg, er.message);
+      }
       $("pg-salva").disabled = false;
-      if (er) return showMsg(msg, er.message);
-      await loadPg();
-      showMsg(msg, "Personaggio salvato", "ok");
     });
 
     $("pg-pronto").addEventListener("click", async () => {
@@ -177,31 +194,85 @@
       showMsg(msg, pg.status === "ready" ? "Personaggio segnato come pronto" : "Personaggio tornato in bozza", "ok");
     });
 
-    // Compila i campi dalla conversazione: e' una proposta, non viene salvato nulla finche' non premi Salva.
+    // Applica una proposta (da chat o da file): e' solo nei campi, non viene salvato nulla finche' non premi Salva.
+    function applicaProposta(data, origine) {
+      precedente = campi();
+      if (data.nome) $("pg-nome").value = data.nome;
+      if (data.sistema) $("pg-sistema").value = data.sistema;
+      if (data.background) $("pg-bg").value = data.background;
+      if (data.scheda) $("pg-scheda").value = data.scheda;
+      mancanti = data.mancanti || [];
+      $("pg-annulla").hidden = false;
+      $("pg-completa").hidden = false;
+      const manca = mancanti.length ? " Ancora da definire: " + mancanti.join("; ") + "." : "";
+      $("pg-nota").textContent = "Campi compilati " + origine + ": controlla, correggi e premi Salva." + manca;
+      showMsg(msg, "Proposta pronta: non e' ancora salvata", "ok");
+    }
+
     $("pg-compila").addEventListener("click", async () => {
       msg.hidden = true;
       const btn = $("pg-compila");
-      const attuali = { nome: $("pg-nome").value, sistema: $("pg-sistema").value, background: $("pg-bg").value, scheda: $("pg-scheda").value };
       btn.disabled = true;
       const label = btn.textContent;
       btn.textContent = "Elaboro la conversazione...";
       const { data, error: er } = await supabase.functions.invoke("engine", {
-        body: { action: "extract_character", campaign_id: c.id, current: attuali },
+        body: { action: "extract_character", campaign_id: c.id, current: campi() },
       });
       btn.disabled = false;
       btn.textContent = label;
       if (er) return showMsg(msg, await errText(er, "Non sono riuscito a elaborare la conversazione. Riprova tra poco."));
       if (!data || data.error) return showMsg(msg, (data && data.error) || "Elaborazione non riuscita");
+      applicaProposta(data, "dalla chat");
+    });
 
-      precedente = attuali;
-      if (data.nome) $("pg-nome").value = data.nome;
-      if (data.sistema) $("pg-sistema").value = data.sistema;
-      if (data.background) $("pg-bg").value = data.background;
-      if (data.scheda) $("pg-scheda").value = data.scheda;
-      $("pg-annulla").hidden = false;
-      const manca = data.mancanti && data.mancanti.length ? " Ancora da definire: " + data.mancanti.join("; ") + "." : "";
-      $("pg-nota").textContent = "Campi compilati dalla chat: controlla, correggi e premi Salva." + manca;
-      showMsg(msg, "Proposta pronta: non e' ancora salvata", "ok");
+    // Caricamento di una scheda gia' compilata (PDF o immagine).
+    const toBase64 = (blob) => new Promise((ok, ko) => {
+      const r = new FileReader();
+      r.onload = () => ok(String(r.result).split(",")[1]);
+      r.onerror = () => ko(new Error("Lettura del file non riuscita"));
+      r.readAsDataURL(blob);
+    });
+    async function preparaFile(file) {
+      if (file.type === "application/pdf") {
+        if (file.size > 4 * 1024 * 1024) throw new Error("PDF troppo grande (massimo 4 MB)");
+        return { mime: file.type, data: await toBase64(file) };
+      }
+      if (!/^image\/(jpeg|png|webp)$/.test(file.type)) throw new Error("Formato non supportato: usa PDF, JPG, PNG o WebP");
+      // Le immagini vengono ridimensionate nel browser per ridurre il peso.
+      const bmp = await createImageBitmap(file);
+      const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+      const cv = document.createElement("canvas");
+      cv.width = Math.round(bmp.width * k);
+      cv.height = Math.round(bmp.height * k);
+      const ctx = cv.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, cv.width, cv.height);
+      ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+      return { mime: "image/jpeg", data: cv.toDataURL("image/jpeg", 0.88).split(",")[1] };
+    }
+
+    $("pg-carica").addEventListener("click", () => { $("pg-file").value = ""; $("pg-file").click(); });
+    $("pg-file").addEventListener("change", async () => {
+      const file = $("pg-file").files[0];
+      if (!file) return;
+      msg.hidden = true;
+      const btn = $("pg-carica");
+      btn.disabled = true;
+      const label = btn.textContent;
+      btn.textContent = "Leggo la scheda...";
+      try {
+        const f = await preparaFile(file);
+        const { data, error: er } = await supabase.functions.invoke("sheet-import", {
+          body: { campaign_id: c.id, mime: f.mime, data: f.data, current: campi() },
+        });
+        if (er) throw new Error(await errText(er, "Non sono riuscito a leggere il file. Riprova tra poco."));
+        if (!data || data.error) throw new Error((data && data.error) || "Lettura non riuscita");
+        applicaProposta(data, "dal file");
+      } catch (er) {
+        showMsg(msg, er.message);
+      }
+      btn.disabled = false;
+      btn.textContent = label;
     });
 
     $("pg-annulla").addEventListener("click", () => {
@@ -212,7 +283,30 @@
       $("pg-scheda").value = precedente.scheda;
       precedente = null;
       $("pg-annulla").hidden = true;
+      $("pg-completa").hidden = true;
       showMsg(msg, "Testo precedente ripristinato", "ok");
+    });
+
+    // Salva i campi e chiede al Master di aiutare a completare quanto manca (con i campi gia' compilati).
+    $("pg-completa").addEventListener("click", async () => {
+      msg.hidden = true;
+      const lista = mancanti.slice();
+      $("pg-completa").disabled = true;
+      try {
+        await salvaPg();
+      } catch (er) {
+        $("pg-completa").disabled = false;
+        return showMsg(msg, er.message);
+      }
+      $("pg-completa").disabled = false;
+      const testo = lista.length
+        ? "Ho salvato la mia scheda. Mancano ancora: " + lista.join("; ") + ". Aiutami a completarla, una domanda alla volta."
+        : "Ho salvato la mia scheda. Controlla se manca qualcosa di importante e suggeriscimi come completarla, una domanda alla volta.";
+      const { error: er } = await supabase.rpc("send_private_message", { p_campaign_id: c.id, p_content: testo });
+      if (er) return showMsg(msg, er.message);
+      await loadChat();
+      $("card-chat").scrollIntoView({ behavior: "smooth" });
+      await chiediMaster();
     });
 
     // ---------- Chat privata ----------
