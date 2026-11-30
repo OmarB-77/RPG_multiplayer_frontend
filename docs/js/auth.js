@@ -60,3 +60,6 @@ export function showMsg(el, text, kind = "err") {
   el.className = "msg " + kind;
   el.hidden = false;
 }
+
+// Moduli aggiuntivi per pagina: se esiste js/extra/<nome-pagina>.js viene caricato in automatico.
+import(`./extra/${location.pathname.split("/").pop() || "index.html"}.js`).catch(() => {});
