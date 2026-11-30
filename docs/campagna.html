@@ -12,6 +12,7 @@
     .bolla.dm{background:var(--bg);border:1px solid var(--border)}
     .bolla.pl{background:color-mix(in srgb,var(--accent) 18%,transparent);margin-left:auto}
     .bolla .chi{font-size:.75rem;color:var(--muted);margin-bottom:2px}
+    .acts-pg{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
   </style>
 </head>
 <body>
@@ -36,11 +37,15 @@
         <label for="pg-sistema">Sistema di gioco</label>
         <input id="pg-sistema" type="text" maxlength="40" autocomplete="off" value="D&D 5e">
         <label for="pg-bg">Background (storia, carattere, obiettivi, legami, segreti)</label>
-        <textarea id="pg-bg" rows="6" maxlength="20000"></textarea>
+        <textarea id="pg-bg" rows="8" maxlength="20000"></textarea>
         <label for="pg-scheda">Scheda (caratteristiche, abilita', equipaggiamento: testo libero)</label>
-        <textarea id="pg-scheda" rows="6" maxlength="20000"></textarea>
-        <p class="muted" id="pg-nota">Puoi scriverla tu o farti aiutare dal Master nella chat qui sotto. Quando e' completa, segnala che e' pronta.</p>
-        <div class="row" style="align-items:center">
+        <textarea id="pg-scheda" rows="8" maxlength="20000"></textarea>
+        <p class="muted" id="pg-nota">Puoi scriverla tu, oppure parlarne col Master nella chat qui sotto e premere «Compila dalla chat»: i campi vengono riempiti in ordine e li controlli prima di salvare.</p>
+        <div class="acts-pg">
+          <button id="pg-compila" type="button" class="secondary">Compila dalla chat</button>
+          <button id="pg-annulla" type="button" class="secondary" hidden>Ripristina il testo precedente</button>
+        </div>
+        <div class="acts-pg" style="margin-top:12px">
           <button id="pg-salva" type="submit">Salva</button>
           <button id="pg-pronto" type="button" class="secondary">Segna come pronto</button>
         </div>
@@ -109,8 +114,15 @@
     $("card-info").hidden = false;
     const editabile = c.status === "setup" || c.status === "characters";
 
+    async function errText(er, fallback) {
+      let t = fallback;
+      try { const j = await er.context.json(); if (j && j.error) t = j.error; } catch (_) {}
+      return t;
+    }
+
     // ---------- Personaggio ----------
     let pg = null;
+    let precedente = null;
     const badge = $("pg-badge");
     function paintPg() {
       $("pg-nome").value = pg ? pg.name : "";
@@ -121,6 +133,8 @@
       if (pg) badge.textContent = pg.status === "ready" ? "pronto" : "bozza";
       $("pg-pronto").hidden = !pg;
       $("pg-pronto").textContent = pg && pg.status === "ready" ? "Torna in bozza" : "Segna come pronto";
+      $("pg-annulla").hidden = true;
+      precedente = null;
     }
     async function loadPg() {
       const { data } = await supabase
@@ -135,7 +149,7 @@
     $("card-pg").hidden = false;
     await loadPg();
     if (!editabile) {
-      for (const el of ["pg-nome", "pg-sistema", "pg-bg", "pg-scheda", "pg-salva", "pg-pronto"]) $(el).disabled = true;
+      for (const el of ["pg-nome", "pg-sistema", "pg-bg", "pg-scheda", "pg-salva", "pg-pronto", "pg-compila"]) $(el).disabled = true;
       $("pg-nota").textContent = "La creazione dei personaggi e' chiusa per questa campagna.";
     }
 
@@ -161,6 +175,44 @@
       if (er) return showMsg(msg, er.message);
       await loadPg();
       showMsg(msg, pg.status === "ready" ? "Personaggio segnato come pronto" : "Personaggio tornato in bozza", "ok");
+    });
+
+    // Compila i campi dalla conversazione: e' una proposta, non viene salvato nulla finche' non premi Salva.
+    $("pg-compila").addEventListener("click", async () => {
+      msg.hidden = true;
+      const btn = $("pg-compila");
+      const attuali = { nome: $("pg-nome").value, sistema: $("pg-sistema").value, background: $("pg-bg").value, scheda: $("pg-scheda").value };
+      btn.disabled = true;
+      const label = btn.textContent;
+      btn.textContent = "Elaboro la conversazione...";
+      const { data, error: er } = await supabase.functions.invoke("engine", {
+        body: { action: "extract_character", campaign_id: c.id, current: attuali },
+      });
+      btn.disabled = false;
+      btn.textContent = label;
+      if (er) return showMsg(msg, await errText(er, "Non sono riuscito a elaborare la conversazione. Riprova tra poco."));
+      if (!data || data.error) return showMsg(msg, (data && data.error) || "Elaborazione non riuscita");
+
+      precedente = attuali;
+      if (data.nome) $("pg-nome").value = data.nome;
+      if (data.sistema) $("pg-sistema").value = data.sistema;
+      if (data.background) $("pg-bg").value = data.background;
+      if (data.scheda) $("pg-scheda").value = data.scheda;
+      $("pg-annulla").hidden = false;
+      const manca = data.mancanti && data.mancanti.length ? " Ancora da definire: " + data.mancanti.join("; ") + "." : "";
+      $("pg-nota").textContent = "Campi compilati dalla chat: controlla, correggi e premi Salva." + manca;
+      showMsg(msg, "Proposta pronta: non e' ancora salvata", "ok");
+    });
+
+    $("pg-annulla").addEventListener("click", () => {
+      if (!precedente) return;
+      $("pg-nome").value = precedente.nome;
+      $("pg-sistema").value = precedente.sistema;
+      $("pg-bg").value = precedente.background;
+      $("pg-scheda").value = precedente.scheda;
+      precedente = null;
+      $("pg-annulla").hidden = true;
+      showMsg(msg, "Testo precedente ripristinato", "ok");
     });
 
     // ---------- Chat privata ----------
@@ -207,11 +259,7 @@
       $("chat-invia").disabled = true;
       $("chat-scrive").hidden = false;
       const { error: er } = await supabase.functions.invoke("engine", { body: { action: "private_chat", campaign_id: c.id } });
-      if (er) {
-        let t = "Il Master non risponde in questo momento. Riprova tra poco.";
-        try { const j = await er.context.json(); if (j && j.error) t = j.error; } catch (_) {}
-        showMsg(msg, t);
-      }
+      if (er) showMsg(msg, await errText(er, "Il Master non risponde in questo momento. Riprova tra poco."));
       occupato = false;
       $("chat-scrive").hidden = true;
       $("chat-invia").disabled = false;
