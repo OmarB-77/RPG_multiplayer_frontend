@@ -61,5 +61,6 @@ export function showMsg(el, text, kind = "err") {
   el.hidden = false;
 }
 
-// Moduli aggiuntivi per pagina: se esiste js/extra/<nome-pagina>.js viene caricato in automatico.
-import(`./extra/${location.pathname.split("/").pop() || "index.html"}.js`).catch(() => {});
+// Moduli aggiuntivi per pagina: se esistono js/extra/<pagina>.js, <pagina>.2.js, <pagina>.3.js vengono caricati in automatico.
+const _pag = location.pathname.split("/").pop() || "index.html";
+for (const suf of ["", ".2", ".3"]) import(`./extra/${_pag}${suf}.js`).catch(() => {});

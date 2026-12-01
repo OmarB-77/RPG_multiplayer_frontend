@@ -1,0 +1,174 @@
+// Pagina campagna: avvio dell'avventura e area di gioco (racconto, round, azioni).
+import { supabase } from "../config.js";
+import { requireAuth, showMsg } from "../auth.js";
+
+const id = new URLSearchParams(location.search).get("id");
+const profile = await requireAuth();
+if (id && profile) await init();
+
+function h(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text) e.textContent = text;
+  return e;
+}
+const FIELD = "width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font:inherit";
+
+async function init() {
+  const msg = document.getElementById("msg");
+  const anchor = document.getElementById("card-invito");
+  const { data: c } = await supabase.from("campaigns")
+    .select("id, status, owner_id, prep_started_at, prep_done_at").eq("id", id).maybeSingle();
+  if (!c) return;
+  const owner = c.owner_id === profile.id;
+
+  async function errText(er, fallback) {
+    let t = fallback;
+    try { const j = await er.context.json(); if (j && j.error) t = j.error; } catch (_) {}
+    return t;
+  }
+
+  // ----- Avvio dell'avventura -----
+  if (c.status === "preparing" && c.prep_done_at && !c.prep_started_at) {
+    const cs = h("section", "card");
+    cs.append(h("h2", null, "Inizia l'avventura"));
+    if (owner) {
+      cs.append(h("p", "muted", "Scegli il ritmo: i giocatori inviano la propria azione, poi il Master risponde. Il round si chiude appena tutti hanno agito, oppure alla scadenza della finestra."));
+      const sel = h("select");
+      sel.style.cssText = FIELD;
+      for (const [v, t] of [["10", "In diretta: finestra di 10 minuti per round"], ["1440", "A distanza: finestra di 24 ore per round"]]) {
+        const o = h("option", null, t);
+        o.value = v;
+        sel.append(o);
+      }
+      const b = h("button", null, "Inizia l'avventura");
+      b.type = "button";
+      b.style.marginTop = "10px";
+      b.addEventListener("click", async () => {
+        b.disabled = true;
+        b.textContent = "Il Master prepara la scena d'apertura...";
+        const { error } = await supabase.rpc("start_adventure", { p_campaign_id: id, p_round_minutes: Number(sel.value) });
+        if (error) { b.disabled = false; b.textContent = "Inizia l'avventura"; return showMsg(msg, error.message); }
+        const r = await supabase.functions.invoke("play", { body: { campaign_id: id } });
+        if (r.error) showMsg(msg, await errText(r.error, "La scena d'apertura non e' ancora pronta: riapri la pagina tra poco."));
+        location.reload();
+      });
+      cs.append(sel, b);
+    } else {
+      cs.append(h("p", "muted", "L'avventura e' pronta: aspetta che il creatore la inizi."));
+    }
+    anchor.before(cs);
+  }
+
+  // ----- Partita -----
+  if (c.status !== "playing") return;
+  const cp = h("section", "card");
+  cp.append(h("h2", null, "Partita"));
+  const racconto = h("div");
+  racconto.style.cssText = "max-height:60vh;overflow-y:auto;margin-bottom:10px";
+  const info = h("p", "muted", "Caricamento...");
+  const ta = h("textarea");
+  ta.rows = 3;
+  ta.maxLength = 2000;
+  ta.placeholder = "Cosa fa il tuo personaggio?";
+  ta.style.cssText = FIELD;
+  const lab = h("label");
+  const chk = h("input");
+  chk.type = "checkbox";
+  chk.style.cssText = "width:auto;margin-right:8px";
+  lab.append(chk, document.createTextNode("Non faccio niente / sto a guardare"));
+  const inv = h("button", null, "Invia azione");
+  inv.type = "button";
+  inv.style.marginTop = "8px";
+  cp.append(racconto, info, ta, lab, inv);
+  anchor.before(cp);
+
+  chk.addEventListener("change", () => { ta.disabled = chk.checked; });
+
+  const fmt = (ts) => new Date(ts).toLocaleString("it-IT", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  let st = { open: false };
+  let nMsg = 0;
+  let advancing = false;
+  let lastTry = 0;
+  let compilato = false;
+
+  async function loadMessages() {
+    const { data } = await supabase.from("messages").select("id, author_type, content")
+      .eq("campaign_id", id).eq("channel", "main").order("created_at", { ascending: true }).limit(300);
+    nMsg = data ? data.length : 0;
+    const stava = racconto.scrollHeight - racconto.scrollTop - racconto.clientHeight < 80;
+    racconto.replaceChildren();
+    for (const m of data || []) {
+      const b = h("div", "bolla " + (m.author_type === "dm" ? "dm" : "pl"));
+      const chi = h("div", "chi", m.author_type === "dm" ? "Master" : "Giocatore");
+      b.append(chi, h("div", null, m.content));
+      racconto.append(b);
+    }
+    if (stava) racconto.scrollTop = racconto.scrollHeight;
+  }
+
+  function paintStatus() {
+    if (!st.open) { info.textContent = nMsg ? "Il Master sta preparando il prossimo round..." : "Il Master sta preparando la scena d'apertura..."; return; }
+    const mine = st.mine;
+    info.textContent = "Round " + st.number + " · hanno agito " + st.acted + " su " + st.total + " · scade " + fmt(st.deadline_at) +
+      (mine ? " · la tua scelta e' registrata: puoi cambiarla finche' il round e' aperto" : "");
+    if (mine && !compilato) {
+      compilato = true;
+      chk.checked = mine.kind === "pass";
+      ta.disabled = chk.checked;
+      ta.value = mine.kind === "action" ? mine.content : "";
+    }
+  }
+
+  async function loadStatus() {
+    const { data } = await supabase.rpc("round_status", { p_campaign_id: id });
+    st = data || { open: false };
+    paintStatus();
+  }
+
+  async function advance() {
+    if (advancing) return;
+    advancing = true;
+    lastTry = Date.now();
+    info.textContent = "Il Master sta scrivendo...";
+    const { error } = await supabase.functions.invoke("play", { body: { campaign_id: id } });
+    if (error) showMsg(msg, await errText(error, "Il Master non risponde in questo momento: riprovo tra poco."));
+    advancing = false;
+    compilato = false;
+    ta.value = "";
+    chk.checked = false;
+    ta.disabled = false;
+    await refresh();
+  }
+
+  async function refresh() {
+    await loadMessages();
+    await loadStatus();
+  }
+
+  // Se il round si puo' chiudere (tutti hanno agito o la finestra e' scaduta), o manca la scena d'apertura, chiede al Master.
+  async function tick() {
+    if (advancing) return;
+    await refresh();
+    const scaduto = st.open && Date.now() >= new Date(st.deadline_at).getTime();
+    const completo = st.open && st.total > 0 && st.acted >= st.total;
+    const serve = !st.open || scaduto || completo;
+    if (serve && Date.now() - lastTry > 8000) await advance();
+  }
+
+  inv.addEventListener("click", async () => {
+    msg.hidden = true;
+    inv.disabled = true;
+    const { data, error } = await supabase.rpc("submit_action", { p_campaign_id: id, p_content: chk.checked ? "" : ta.value, p_pass: chk.checked });
+    inv.disabled = false;
+    if (error) return showMsg(msg, error.message);
+    st = data;
+    paintStatus();
+    showMsg(msg, "Azione registrata", "ok");
+    if (st.open && st.total > 0 && st.acted >= st.total) await advance();
+  });
+
+  await tick();
+  setInterval(tick, 12000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+}
