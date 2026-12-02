@@ -2,9 +2,18 @@
 import { supabase } from "../config.js";
 import { requireAuth, showMsg } from "../auth.js";
 
+const FIELD = "width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font:inherit";
 const id = new URLSearchParams(location.search).get("id");
 const profile = await requireAuth();
-if (id && profile) await init();
+if (id && profile) {
+  try {
+    await init();
+  } catch (e) {
+    console.error("Errore nella partita:", e);
+    const m = document.getElementById("msg");
+    if (m) showMsg(m, "Errore nel caricare l'area di gioco: " + (e && e.message ? e.message : e));
+  }
+}
 
 function h(tag, cls, text) {
   const e = document.createElement(tag);
@@ -12,7 +21,6 @@ function h(tag, cls, text) {
   if (text) e.textContent = text;
   return e;
 }
-const FIELD = "width:100%;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg);color:var(--text);font:inherit";
 
 async function init() {
   const msg = document.getElementById("msg");
@@ -21,6 +29,14 @@ async function init() {
     .select("id, status, owner_id, prep_started_at, prep_done_at").eq("id", id).maybeSingle();
   if (!c) return;
   const owner = c.owner_id === profile.id;
+
+  // Aggiorna i testi che promettevano "nei prossimi aggiornamenti".
+  setTimeout(() => {
+    for (const p of document.querySelectorAll("p.muted")) {
+      if (p.textContent.includes("prossimo aggiornamento")) p.textContent = "Scheletro pronto: lo conosce solo il Master. Per iniziare usa il pulsante «Inizia l'avventura».";
+      else if (p.textContent.includes("prossimi aggiornamenti")) p.textContent = "Dopo la creazione dei personaggi il Master prepara l'avventura, poi si gioca a round.";
+    }
+  }, 1500);
 
   async function errText(er, fallback) {
     let t = fallback;
