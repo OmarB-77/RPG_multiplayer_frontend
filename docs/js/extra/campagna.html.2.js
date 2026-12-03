@@ -30,11 +30,22 @@ async function init() {
   if (!c) return;
   const owner = c.owner_id === profile.id;
 
+  // Durante la partita la chat privata passa dal motore della partita: vede il racconto comune,
+  // il round in corso e lo scheletro, e cio' che il giocatore le dice viene considerato nel round successivo.
+  if (c.status === "playing") {
+    const originale = supabase.functions.invoke.bind(supabase.functions);
+    supabase.functions.invoke = (name, opts) =>
+      name === "engine" && opts && opts.body && opts.body.action === "private_chat"
+        ? originale("play", { body: { action: "private_chat", campaign_id: opts.body.campaign_id } })
+        : originale(name, opts);
+  }
+
   // Aggiorna i testi che promettevano "nei prossimi aggiornamenti".
   setTimeout(() => {
     for (const p of document.querySelectorAll("p.muted")) {
       if (p.textContent.includes("prossimo aggiornamento")) p.textContent = "Scheletro pronto: lo conosce solo il Master. Per iniziare usa il pulsante «Inizia l'avventura».";
       else if (p.textContent.includes("prossimi aggiornamenti")) p.textContent = "Dopo la creazione dei personaggi il Master prepara l'avventura, poi si gioca a round.";
+      else if (c.status === "playing" && p.textContent.includes("Solo tu e il Master leggete")) p.textContent = "Solo tu e il Master leggete questa conversazione. E' lo stesso racconto visto da te: puoi chiedere chiarimenti o dire cosa sa il tuo personaggio, ma le azioni vanno inviate nel round.";
     }
   }, 1500);
 
