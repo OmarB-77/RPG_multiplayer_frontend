@@ -32,12 +32,17 @@ async function init() {
 
   // Durante la partita la chat privata passa dal motore della partita: vede il racconto comune,
   // il round in corso e lo scheletro, e cio' che il giocatore le dice viene considerato nel round successivo.
+  // Nota: supabase.functions crea un oggetto nuovo a ogni accesso, quindi va sostituito con uno stabile.
   if (c.status === "playing") {
-    const originale = supabase.functions.invoke.bind(supabase.functions);
-    supabase.functions.invoke = (name, opts) =>
-      name === "engine" && opts && opts.body && opts.body.action === "private_chat"
-        ? originale("play", { body: { action: "private_chat", campaign_id: opts.body.campaign_id } })
-        : originale(name, opts);
+    const base = supabase.functions;
+    const originale = base.invoke.bind(base);
+    const instradata = {
+      invoke: (name, opts) =>
+        name === "engine" && opts && opts.body && opts.body.action === "private_chat"
+          ? originale("play", { body: { action: "private_chat", campaign_id: opts.body.campaign_id } })
+          : originale(name, opts),
+    };
+    Object.defineProperty(supabase, "functions", { get: () => instradata, configurable: true });
   }
 
   // Aggiorna i testi che promettevano "nei prossimi aggiornamenti".
