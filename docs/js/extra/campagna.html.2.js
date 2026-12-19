@@ -125,14 +125,16 @@ async function init() {
   let compilato = false;
 
   async function loadMessages() {
-    const { data } = await supabase.from("messages").select("id, author_type, content")
+    const { data } = await supabase.from("messages").select("id, author_type, content, meta")
       .eq("campaign_id", id).eq("channel", "main").order("created_at", { ascending: true }).limit(300);
     nMsg = data ? data.length : 0;
     const stava = racconto.scrollHeight - racconto.scrollTop - racconto.clientHeight < 80;
     racconto.replaceChildren();
     for (const m of data || []) {
       const b = h("div", "bolla " + (m.author_type === "dm" ? "dm" : "pl"));
-      const chi = h("div", "chi", m.author_type === "dm" ? "Master" : "Giocatore");
+      // Ritmo scelto dal Master per questo round (azione o calma), salvato in meta.mode.
+      const modo = m.author_type === "dm" && m.meta && (m.meta.mode === "azione" || m.meta.mode === "calma") ? " · " + m.meta.mode : "";
+      const chi = h("div", "chi", (m.author_type === "dm" ? "Master" : "Giocatore") + modo);
       b.append(chi, h("div", null, m.content));
       racconto.append(b);
     }
