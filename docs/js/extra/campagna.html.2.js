@@ -1,4 +1,4 @@
-// Pagina campagna: avvio dell'avventura e area di gioco (racconto, round, azioni).
+// Pagina campagna: avvio dell'avventura e area di gioco (racconto, round, azioni, dadi).
 import { supabase } from "../config.js";
 import { requireAuth, showMsg } from "../auth.js";
 
@@ -26,7 +26,7 @@ async function init() {
   const msg = document.getElementById("msg");
   const anchor = document.getElementById("card-invito");
   const { data: c } = await supabase.from("campaigns")
-    .select("id, status, owner_id, prep_started_at, prep_done_at").eq("id", id).maybeSingle();
+    .select("id, status, owner_id, prep_started_at, prep_done_at, round_minutes").eq("id", id).maybeSingle();
   if (!c) return;
   const owner = c.owner_id === profile.id;
 
@@ -98,6 +98,7 @@ async function init() {
   cp.append(h("h2", null, "Partita"));
   const racconto = h("div");
   racconto.style.cssText = "max-height:60vh;overflow-y:auto;margin-bottom:10px";
+  const dadiBox = h("div");
   const info = h("p", "muted", "Caricamento...");
   const ta = h("textarea");
   ta.rows = 3;
@@ -112,8 +113,12 @@ async function init() {
   const inv = h("button", null, "Invia azione");
   inv.type = "button";
   inv.style.marginTop = "8px";
-  cp.append(racconto, info, ta, lab, inv);
+  cp.append(racconto, dadiBox, info, ta, lab, inv);
   anchor.before(cp);
+
+  const stile = h("style");
+  stile.textContent = "@keyframes gira{to{transform:rotate(360deg)}} .gira{display:inline-block;animation:gira .6s linear infinite}";
+  document.head.append(stile);
 
   chk.addEventListener("change", () => { ta.disabled = chk.checked; });
 
@@ -123,6 +128,16 @@ async function init() {
   let advancing = false;
   let lastTry = 0;
   let compilato = false;
+  let dadi = [];
+  const nomi = {};
+
+  // Nomi dei giocatori, per le schede dei tiri.
+  try {
+    const { data: mem } = await supabase.from("campaign_members").select("user_id").eq("campaign_id", id);
+    const uids = (mem || []).map((m) => m.user_id);
+    const { data: profs } = uids.length ? await supabase.from("profiles").select("id, display_name").in("id", uids) : { data: [] };
+    for (const p of profs || []) nomi[p.id] = p.display_name;
+  } catch (_) {}
 
   async function loadMessages() {
     const { data } = await supabase.from("messages").select("id, author_type, content, meta")
@@ -141,8 +156,81 @@ async function init() {
     if (stava) racconto.scrollTop = racconto.scrollHeight;
   }
 
+  // ----- Dadi -----
+  const segno = (n) => (n >= 0 ? "+" : "") + n;
+
+  async function loadDice() {
+    const { data } = await supabase.from("dice_requests")
+      .select("id, user_id, skill, kind, dice, modifier, adv, damage_dice, damage_modifier, status, result, used, created_at")
+      .eq("campaign_id", id).order("created_at", { ascending: false }).limit(12);
+    dadi = data || [];
+  }
+
+  async function tira(d, btn) {
+    msg.hidden = true;
+    btn.disabled = true;
+    const giro = h("span", "gira", "🎲");
+    btn.replaceChildren(giro, document.createTextNode(" Tiro..."));
+    const [r] = await Promise.all([
+      supabase.functions.invoke("roll", { body: { request_id: d.id } }),
+      new Promise((ok) => setTimeout(ok, 700)),
+    ]);
+    if (r.error) {
+      showMsg(msg, await errText(r.error, "Tiro non riuscito: riprova."));
+    }
+    await loadDice();
+    paintDice();
+    paintStatus();
+    // Se hanno tirato tutti, il Master riprende subito la narrazione.
+    if (!advancing && !dadi.some((x) => x.status === "pending")) await tick();
+  }
+
+  function paintDice() {
+    dadiBox.replaceChildren();
+    for (const d of dadi.filter((x) => !x.used).reverse()) {
+      const mio = d.user_id === profile.id;
+      const nome = mio ? "Tu" : (nomi[d.user_id] || "Un giocatore");
+      const t = d.result && d.result.tiro;
+      const fase = d.result && d.result.fase;
+      const etichetta = (d.kind === "attacco" ? "Tiro per colpire" : "Prova") + (d.skill ? " (" + d.skill + ")" : "");
+      const dmg = d.damage_dice ? d.damage_dice + (d.damage_modifier ? segno(d.damage_modifier) : "") : "";
+      const card = h("div", "bolla dm");
+      card.style.cssText = "border-style:dashed;margin:8px 0";
+      card.append(h("div", "chi", "🎲 " + nome));
+      let testo = "";
+      let azione = null;
+      if (d.status === "pending" && !t) {
+        testo = etichetta + ": d20" + segno(d.modifier) + (d.adv ? " con " + d.adv : "") + (dmg ? " · se colpisci: " + dmg : "");
+        if (mio) azione = "🎲 Tira";
+      } else if (d.status === "pending" && t && fase === "danno") {
+        testo = etichetta + ": dado " + t.scelto + segno(t.modificatore) + " = " + t.totale + (t.critico ? " · COLPO CRITICO!" : "") + " · Colpito!";
+        if (mio) azione = "🎲 Tira il danno (" + dmg + (t.critico ? ", dadi doppi" : "") + ")";
+      } else if (t) {
+        testo = etichetta + ": dado " + t.scelto + segno(t.modificatore) + " = " + t.totale;
+        if (d.kind === "attacco") testo += t.fallimento_critico ? " · Mancato (1 naturale)" : t.successo ? (t.critico ? " · COLPO CRITICO!" : " · Colpito!") : " · Mancato";
+        if (d.result.danno) testo += " · danno " + d.result.danno.totale;
+      }
+      card.append(h("div", null, testo));
+      if (azione) {
+        const b = h("button", null, azione);
+        b.type = "button";
+        b.style.marginTop = "6px";
+        b.addEventListener("click", () => tira(d, b));
+        card.append(b);
+      } else if (d.status === "pending") {
+        card.append(h("div", "muted", "In attesa del tiro..."));
+      }
+      dadiBox.append(card);
+    }
+  }
+
   function paintStatus() {
-    if (!st.open) { info.textContent = nMsg ? "Il Master sta preparando il prossimo round..." : "Il Master sta preparando la scena d'apertura..."; return; }
+    const inAttesa = dadi.some((x) => x.status === "pending");
+    if (!st.open) {
+      if (inAttesa) { info.textContent = "Il Master aspetta i tiri di dado: il racconto riprende quando hanno tirato tutti."; return; }
+      info.textContent = nMsg ? "Il Master sta preparando il prossimo round..." : "Il Master sta preparando la scena d'apertura...";
+      return;
+    }
     const mine = st.mine;
     info.textContent = "Round " + st.number + " · hanno agito " + st.acted + " su " + st.total + " · scade " + fmt(st.deadline_at) +
       (mine ? " · la tua scelta e' registrata: puoi cambiarla finche' il round e' aperto" : "");
@@ -157,6 +245,8 @@ async function init() {
   async function loadStatus() {
     const { data } = await supabase.rpc("round_status", { p_campaign_id: id });
     st = data || { open: false };
+    await loadDice();
+    paintDice();
     paintStatus();
   }
 
@@ -181,12 +271,16 @@ async function init() {
   }
 
   // Se il round si puo' chiudere (tutti hanno agito o la finestra e' scaduta), o manca la scena d'apertura, chiede al Master.
+  // Con tiri di dado in attesa il Master si ferma: riprende da solo quando hanno tirato tutti (o alla scadenza, con tiro automatico).
   async function tick() {
     if (advancing) return;
     await refresh();
     const scaduto = st.open && Date.now() >= new Date(st.deadline_at).getTime();
     const completo = st.open && st.total > 0 && st.acted >= st.total;
-    const serve = !st.open || scaduto || completo;
+    const inAttesa = dadi.some((x) => x.status === "pending");
+    const finestra = (c.round_minutes || 1440) * 60000 + 5000;
+    const dadiScaduti = dadi.some((x) => x.status === "pending" && Date.now() > new Date(x.created_at).getTime() + finestra);
+    const serve = (!st.open && (!inAttesa || dadiScaduti)) || scaduto || completo;
     if (serve && Date.now() - lastTry > 8000) await advance();
   }
 
