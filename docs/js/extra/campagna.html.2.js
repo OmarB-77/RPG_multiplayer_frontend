@@ -156,12 +156,12 @@ async function init() {
     if (stava) racconto.scrollTop = racconto.scrollHeight;
   }
 
-  // ----- Dadi -----
+  // ----- Dadi (motori: d20 alto, tiro sotto, riserva di d10) -----
   const segno = (n) => (n >= 0 ? "+" : "") + n;
 
   async function loadDice() {
     const { data } = await supabase.from("dice_requests")
-      .select("id, user_id, skill, kind, dice, modifier, adv, damage_dice, damage_modifier, status, result, used, created_at")
+      .select("id, user_id, skill, kind, dice, modifier, adv, damage_dice, damage_modifier, engine, target, pool, status, result, used, created_at")
       .eq("campaign_id", id).order("created_at", { ascending: false }).limit(12);
     dadi = data || [];
   }
@@ -185,6 +185,44 @@ async function init() {
     if (!advancing && !dadi.some((x) => x.status === "pending")) await tick();
   }
 
+  const nomeProva = (d) => (d.kind === "attacco" ? "Tiro per colpire" : "Prova") + (d.skill ? " (" + d.skill + ")" : "");
+  const dannoPrev = (d) => {
+    if (!d.damage_dice) return "";
+    if (d.engine === "pool_success") return " · se colpisci: tiro dei danni (" + d.damage_dice + ")";
+    return " · se colpisci: " + d.damage_dice + (d.damage_modifier ? segno(d.damage_modifier) : "");
+  };
+
+  // Testo della scheda prima del tiro.
+  function testoPrima(d) {
+    if (d.engine === "roll_under") return nomeProva(d) + ": " + d.dice + " sotto " + d.target + dannoPrev(d);
+    if (d.engine === "pool_success") return nomeProva(d) + ": " + d.pool + " dadi (d10)" + dannoPrev(d);
+    return nomeProva(d) + ": d20" + segno(d.modifier) + (d.adv ? " con " + d.adv : "") + dannoPrev(d);
+  }
+
+  // Testo della scheda dopo il tiro (e dopo l'eventuale danno).
+  function testoDopo(d) {
+    const t = d.result && d.result.tiro;
+    const att = d.kind === "attacco";
+    let s = nomeProva(d) + ": ";
+    if (d.engine === "roll_under") {
+      s += "tiro " + (t.dadi.length > 1 ? t.dadi.join("+") + " = " : "") + t.totale + " contro " + t.bersaglio;
+      if (att) s += t.fallimento_critico ? " · Mancato (fallimento critico)" : t.successo ? (t.critico ? " · COLPO CRITICO!" : " · Colpito!") : " · Mancato";
+      else s += t.fallimento_critico ? " · FALLIMENTO CRITICO" : t.successo ? (t.critico ? " · SUCCESSO CRITICO!" : " · riuscito (margine " + t.margine + ")") : " · fallito";
+      if (d.result.danno) s += " · danno " + d.result.danno.totale;
+    } else if (d.engine === "pool_success") {
+      s += "dadi " + (t.dadi.length ? t.dadi.join(" ") : "nessuno") + " → " + t.successi + (t.successi === 1 ? " successo" : " successi");
+      if (t.disastro) s += " · DISASTRO!";
+      else if (att) s += t.successo ? " · Colpito!" : " · Mancato";
+      else s += t.successo ? "" : " · fallito";
+      if (d.result.danno) s += " · danno: " + d.result.danno.livelli + (d.result.danno.livelli === 1 ? " livello" : " livelli");
+    } else {
+      s += "dado " + t.scelto + segno(t.modificatore) + " = " + t.totale;
+      if (att) s += t.fallimento_critico ? " · Mancato (1 naturale)" : t.successo ? (t.critico ? " · COLPO CRITICO!" : " · Colpito!") : " · Mancato";
+      if (d.result.danno) s += " · danno " + d.result.danno.totale;
+    }
+    return s;
+  }
+
   function paintDice() {
     dadiBox.replaceChildren();
     for (const d of dadi.filter((x) => !x.used).reverse()) {
@@ -192,23 +230,19 @@ async function init() {
       const nome = mio ? "Tu" : (nomi[d.user_id] || "Un giocatore");
       const t = d.result && d.result.tiro;
       const fase = d.result && d.result.fase;
-      const etichetta = (d.kind === "attacco" ? "Tiro per colpire" : "Prova") + (d.skill ? " (" + d.skill + ")" : "");
-      const dmg = d.damage_dice ? d.damage_dice + (d.damage_modifier ? segno(d.damage_modifier) : "") : "";
       const card = h("div", "bolla dm");
       card.style.cssText = "border-style:dashed;margin:8px 0";
       card.append(h("div", "chi", "🎲 " + nome));
       let testo = "";
       let azione = null;
       if (d.status === "pending" && !t) {
-        testo = etichetta + ": d20" + segno(d.modifier) + (d.adv ? " con " + d.adv : "") + (dmg ? " · se colpisci: " + dmg : "");
-        if (mio) azione = "🎲 Tira";
+        testo = testoPrima(d);
+        if (mio) azione = d.engine === "pool_success" ? "🎲 Tira " + d.pool + "d10" : d.engine === "roll_under" ? "🎲 Tira " + d.dice : "🎲 Tira";
       } else if (d.status === "pending" && t && fase === "danno") {
-        testo = etichetta + ": dado " + t.scelto + segno(t.modificatore) + " = " + t.totale + (t.critico ? " · COLPO CRITICO!" : "") + " · Colpito!";
-        if (mio) azione = "🎲 Tira il danno (" + dmg + (t.critico ? ", dadi doppi" : "") + ")";
+        testo = testoDopo(d);
+        if (mio) azione = "🎲 Tira il danno" + (t.critico ? " (colpo critico)" : "");
       } else if (t) {
-        testo = etichetta + ": dado " + t.scelto + segno(t.modificatore) + " = " + t.totale;
-        if (d.kind === "attacco") testo += t.fallimento_critico ? " · Mancato (1 naturale)" : t.successo ? (t.critico ? " · COLPO CRITICO!" : " · Colpito!") : " · Mancato";
-        if (d.result.danno) testo += " · danno " + d.result.danno.totale;
+        testo = testoDopo(d);
       }
       card.append(h("div", null, testo));
       if (azione) {
